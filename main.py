@@ -3,6 +3,7 @@ import hw1
 import hw2
 import hw3
 import hw4
+import final_proj_2
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -135,6 +136,13 @@ if __name__ == "__main__":
         p.add_argument('-duration', type=float, default=6.0)
         p.add_argument('-fps', type=int, default=30)
         p.set_defaults(func=func)
+
+    # Calista — Fire Background Placeholder Scene
+    p = subparsers.add_parser("proj_fire")
+    p.add_argument("-time", type=float, default=0.0)
+    p.add_argument("-duration", type=float, default=6.0)
+    p.add_argument("-fps", type=int, default=30)
+    p.set_defaults(func=final_proj_2.proj_fire)
 
     args = parser.parse_args()
     args.func(args)
