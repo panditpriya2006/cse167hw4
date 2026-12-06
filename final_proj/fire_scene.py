@@ -5,6 +5,10 @@ import device as spy_device
 import window
 from hw2 import hw2_scene
 
+from final_proj_character.character_animation import HeadTiltAnimation
+from final_proj_character.character_model import make_character_scene
+from final_proj_character.character_render import CharacterRenderer
+
 SLANG_PATH = str(Path(__file__).resolve().parent / "fire.slang")
 
 
@@ -92,7 +96,9 @@ def proj_fire(args):
     dt = 1.0 / fps
 
     gpu_device = spy.create_device()
-    img = gpu_device.create_texture(
+
+    # Offscreen fire + ember texture
+    fire_img = gpu_device.create_texture(
         format=spy.Format.rgba32_float,
         width=width,
         height=height,
@@ -142,12 +148,16 @@ def proj_fire(args):
         gpu_device, SLANG_PATH, "render_fire_scene"
     )
 
-    # Fixed camera built with hw2_scene.compose_transformations (no camera motion)
+    # Low-angle camera looking upward at the character and fire behind him
+    cam_pos = [0.0, -0.55, 1.45]
+    cam_target = [0.0, 0.28, -0.10]
+    fov_x = 58.0
+
     static_cam_transforms = [
         {
             "lookat": {
-                "position": [0.0, 0.15, 2.6],
-                "target": [0.0, -0.15, -0.3],
+                "position": cam_pos,
+                "target": cam_target,
                 "up": [0.0, 1.0, 0.0],
             }
         }
@@ -159,9 +169,32 @@ def proj_fire(args):
         )
     )
 
-    fov_x = 60.0
-    placeholder_center = spy.float3(0.0, -0.35, 0.2)
-    placeholder_half_extents = spy.float3(0.28, 0.55, 0.25)
+    char_root_transform = [
+        {"scale": [0.55, 0.55, 0.55]},
+        {"translate": [0.0, -0.88, 0.22]},
+    ]
+    char_root_matrix = hw2_scene.compose_transformations(char_root_transform)
+    char_scene = make_character_scene(
+        root_transform=char_root_transform,
+        resolution=(width, height),
+        camera_position=cam_pos,
+        camera_target=cam_target,
+        s=0.46,
+        light_dir=(0.25, 0.55, 0.78),
+        light_color=(0.52, 0.44, 0.40),
+    )
+    char_renderer = CharacterRenderer(
+        gpu_device,
+        char_scene,
+        outline=True,
+        outline_px=2.0,
+        band_levels=(0.24, 0.52, 0.82),
+    )
+    head_anim = HeadTiltAnimation(char_scene.meshes, char_root_matrix)
+
+    # Hide placeholder AABB once real character is rendered (or keep tiny/offscreen)
+    placeholder_center = spy.float3(0.0, -10.0, 0.0)
+    placeholder_half_extents = spy.float3(0.01, 0.01, 0.01)
 
     state = {
         "t": float(args.time),
@@ -171,9 +204,12 @@ def proj_fire(args):
 
     def step_and_render(command_encoder):
         t = state["t"]
+        raw_t = min(max(t / 4.0, 0.0), 1.0)
+        build_t = raw_t * raw_t * (3.0 - 2.0 * raw_t)
         flicker = 1.0 + 0.12 * np.sin(t * 9.0) + 0.06 * np.cos(t * 17.3)
         step_dt = dt if not state["paused"] else 0.0
 
+        # 1. Update embers
         update_embers_shader.kernel.dispatch(
             thread_count=[ember_count, 1, 1],
             command_encoder=command_encoder,
@@ -187,10 +223,11 @@ def proj_fire(args):
         )
         command_encoder.global_barrier()
 
+        # 2. Render fire + ground + embers into fire_img
         render_fire_shader.kernel.dispatch(
             thread_count=[width, height, 1],
             command_encoder=command_encoder,
-            image=img,
+            image=fire_img,
             time=t,
             flicker=flicker,
             cam_to_world=static_cam_to_world,
@@ -203,6 +240,21 @@ def proj_fire(args):
             ember_sizes=size_buf,
             ember_count=ember_count,
         )
+        command_encoder.global_barrier()
+
+        # 3. Copy fire backdrop into character color target and render character with fire reflection
+        def _copy_full_texture(command_encoder, dst, src):
+            extent = spy.uint3(src.width, src.height, 1)
+            zero = spy.uint3(0, 0, 0)
+            command_encoder.copy_texture(dst, 0, 0, zero, src, 0, 0, zero, extent)
+        _copy_full_texture(command_encoder, char_renderer.color_image, fire_img)
+        command_encoder.global_barrier()
+
+        head_anim.apply(t)
+        char_renderer.fire_pos = (0.0, -0.15 + 0.45 * build_t, -0.85)
+        char_renderer.fire_color = (1.0, 0.36, 0.04)
+        char_renderer.fire_intensity = (0.55 + 1.55 * build_t) * flicker
+        char_renderer.render(command_encoder, clear_color=False)
 
         if not state["paused"]:
             state["t"] += dt
@@ -213,7 +265,7 @@ def proj_fire(args):
             step_and_render(cmd)
             gpu_device.submit_command_buffer(cmd.finish())
             gpu_device.wait_for_idle()
-            state["frames"].append(img.to_numpy())
+            state["frames"].append(char_renderer.color_image.to_numpy())
 
         if args.output.endswith(".mp4"):
             _save_video(state["frames"], args.output, fps)
@@ -223,7 +275,7 @@ def proj_fire(args):
             spy.imageio.imwrite(args.output, _to_uint8_rgb(state["frames"][-1]))
         return
 
-    viewer = window.App(gpu_device, img)
+    viewer = window.App(gpu_device, char_renderer.color_image)
 
     def on_keyboard_event(event):
         if event.key == spy.KeyCode.space and event.is_key_press():

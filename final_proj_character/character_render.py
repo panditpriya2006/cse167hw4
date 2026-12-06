@@ -1,13 +1,13 @@
 """
-Stand-alone cel-shaded renderer for the procedural character.
+Stand-alone and compositable cel-shaded renderer for the procedural character.
 
 Built on the HW2.7 conventions (slangpy render pipeline, StructuredBuffer
 vertex pulling, uint32 index buffers, d32 depth test, the same clip
-projection and output handling) but with its own shader
-(character_toon.slang) and two passes:
+projection and output handling) with two passes:
 
   1. outline pass: inverted hull, front faces culled, solid outline color
-  2. toon pass:    original meshes, back faces culled, quantized lighting
+  2. toon pass:    original meshes, back faces culled, quantized lighting +
+                   dynamic firelight reflection (back-bounce, rim, highlight)
 
 Usage (from the repository root):
 
@@ -49,6 +49,9 @@ DEFAULT_HIGHLIGHT_BY_MATERIAL = {
     'mouth': True,
 }
 
+# Part name -> material name, read from the character definition.
+PART_MATERIALS = {part.name: part.material for part in default_parts()}
+
 
 def highlight_enabled(part_name, highlight_by_material, highlight_by_part=None):
     """Per-part override first, then the part's material, else enabled."""
@@ -56,10 +59,6 @@ def highlight_enabled(part_name, highlight_by_material, highlight_by_part=None):
         return bool(highlight_by_part[part_name])
     material = PART_MATERIALS.get(part_name)
     return bool(highlight_by_material.get(material, True))
-
-
-# Part name -> material name, read from the character definition.
-PART_MATERIALS = {part.name: part.material for part in default_parts()}
 
 
 def srgb_to_linear(c):
@@ -111,14 +110,18 @@ class CharacterRenderer:
                  band_levels=DEFAULT_BAND_LEVELS,
                  band_thresholds=DEFAULT_BAND_THRESHOLDS,
                  highlight_threshold=DEFAULT_HIGHLIGHT_THRESHOLD,
-                 highlight_by_material=None, highlight_by_part=None):
+                 highlight_by_material=None, highlight_by_part=None,
+                 fire_pos=(0.0, 0.25, -0.85),
+                 fire_color=(1.0, 0.42, 0.06),
+                 fire_intensity=0.0):
         """
         highlight_by_material -- {material name: bool}; defaults to
                                  DEFAULT_HIGHLIGHT_BY_MATERIAL (fur matte)
         highlight_by_part     -- optional {part name: bool} overrides,
                                  e.g. {'nose': False}
-        A disabled highlight is drawn with Ks = 0; the mesh's material dict
-        is not modified.
+        fire_pos              -- world-space position of the fire light source
+        fire_color            -- linear RGB color of the fire reflection
+        fire_intensity        -- scalar multiplier (0.0 disables fire bounce)
         """
         self.device = device
         self.scene = scene
@@ -132,6 +135,11 @@ class CharacterRenderer:
             highlight_by_material = DEFAULT_HIGHLIGHT_BY_MATERIAL
         self.highlight_by_material = dict(highlight_by_material)
         self.highlight_by_part = dict(highlight_by_part or {})
+
+        # Dynamic fire reflection state (can be updated every frame)
+        self.fire_pos = tuple(fire_pos)
+        self.fire_color = tuple(fire_color)
+        self.fire_intensity = float(fire_intensity)
 
         width, height = scene.camera.resolution
         self.width, self.height = width, height
@@ -166,11 +174,13 @@ class CharacterRenderer:
                 }),
             })
 
+        copy_dst_usage = getattr(spy.TextureUsage, "copy_destination", spy.TextureUsage.copy_dest if hasattr(spy.TextureUsage, "copy_dest") else 0)
         self.color_image = device.create_texture(
             width=width, height=height, format=spy.Format.rgba32_float,
             usage=(spy.TextureUsage.render_target |
                    spy.TextureUsage.shader_resource |
-                   spy.TextureUsage.copy_source))
+                   spy.TextureUsage.copy_source |
+                   copy_dst_usage))
         self.depth_image = device.create_texture(
             width=width, height=height, format=spy.Format.d32_float,
             usage=spy.TextureUsage.depth_stencil)
@@ -204,10 +214,14 @@ class CharacterRenderer:
         self.depth_view = self.depth_image.create_view()
 
         bg = scene.background
-        self.render_pass_desc = spy.RenderPassDesc({
+        self.clear_pass_desc = self._make_pass_desc(bg, spy.LoadOp.clear)
+        self.load_pass_desc = self._make_pass_desc(bg, spy.LoadOp.load)
+
+    def _make_pass_desc(self, bg, color_load_op):
+        return spy.RenderPassDesc({
             'color_attachments': [spy.RenderPassColorAttachment({
                 'view': self.color_view,
-                'load_op': spy.LoadOp.clear,
+                'load_op': color_load_op,
                 'store_op': spy.StoreOp.store,
                 'clear_value': spy.float4(bg[0], bg[1], bg[2], 1.0),
             })],
@@ -228,7 +242,13 @@ class CharacterRenderer:
             [0, 0, -1, 0],
         ], dtype=np.float32)
 
-    def render(self, command_encoder):
+    def render(self, command_encoder, clear_color=True):
+        """
+        Render outlines and cel-shaded character meshes.
+
+        Set clear_color=False when compositing over an existing background
+        already copied into `self.color_image`.
+        """
         camera = self.scene.camera
         cam_to_world = camera.cam_to_world
         view = np.linalg.inv(cam_to_world).astype(np.float32)
@@ -242,7 +262,8 @@ class CharacterRenderer:
             normal_matrix = np.asarray(np.linalg.inv(model[:3, :3]).T, dtype=np.float32)
             draws.append((gpu, model, normal_matrix))
 
-        render_pass = command_encoder.begin_render_pass(self.render_pass_desc)
+        pass_desc = self.clear_pass_desc if clear_color else self.load_pass_desc
+        render_pass = command_encoder.begin_render_pass(pass_desc)
 
         # Pass 1: inverted hull (drawn first; the toon pass covers it via depth)
         if self.outline:
@@ -257,7 +278,7 @@ class CharacterRenderer:
                 cursor.find_field("outline_color").write(spy.float3(list(self.outline_color)))
                 self._draw(render_pass, gpu)
 
-        # Pass 2: cel-shaded surfaces
+        # Pass 2: cel-shaded surfaces + dynamic fire bounce/rim reflection
         for gpu, model, normal_matrix in draws:
             cursor = spy.ShaderCursor(render_pass.bind_pipeline(self.toon_pipeline))
             cursor.find_field("vertices").write(gpu['vertices'])
@@ -268,6 +289,9 @@ class CharacterRenderer:
             cursor.find_field("light_dir").write(spy.float3(list(self.scene.light_dir)))
             cursor.find_field("light_color").write(spy.float3(list(self.scene.light_color)))
             cursor.find_field("camera_position").write(camera_position)
+            cursor.find_field("fire_pos").write(spy.float3(list(self.fire_pos)))
+            cursor.find_field("fire_color").write(spy.float3(list(self.fire_color)))
+            cursor.find_field("fire_intensity").write(float(self.fire_intensity))
             cursor.find_field("Kd").write(gpu['Kd'])
             cursor.find_field("Ks").write(gpu['Ks'])
             cursor.find_field("exponent").write(gpu['exponent'])
@@ -321,8 +345,13 @@ def render_character(args):
                         yaw=args.yaw, pitch=args.pitch, distance=args.distance,
                         fill=args.fill)
     device = spy.create_device()
-    renderer = CharacterRenderer(device, scene, outline=not args.no_outline,
-                                 outline_px=args.outline_px * ssaa)
+    renderer = CharacterRenderer(
+        device,
+        scene,
+        outline=not args.no_outline,
+        outline_px=args.outline_px * ssaa,
+        fire_intensity=args.fire_intensity,
+    )
     animation = HeadTiltAnimation(scene.meshes, scene.root_matrix)
     if args.output is None:
         app = window.App(device, renderer.color_image)
@@ -368,6 +397,8 @@ def make_arg_parser():
                         "default is the rest pose")
     p.add_argument('--no_animation', action='store_true',
                    help="keep the rest pose in window mode")
+    p.add_argument('-fire_intensity', type=float, default=0.0,
+                   help="optional fire rim/bounce intensity for standalone testing")
     return p
 
 

@@ -88,7 +88,7 @@ FOOT = CharacterPart('foot', radii=(0.15, 0.08, 0.22), center=(0.20, 0.06, 0.08)
 # because the wide head overhangs the top of the torso; at 38 degrees the
 # arm and hand stay clear of the head even at full head tilt.
 ARM_SHOULDER = (0.44, 0.95, 0.02)   # left side (+x); mirrored for the right
-ARM_RAISE_DEGREES = 38.0            # 0 = straight up, 90 = straight out
+ARM_RAISE_DEGREES = 48.0            # 0 = straight up, 90 = straight out
 ARM_RADII = (0.11, 0.36, 0.11)      # long axis is y before rotation
 HAND_RADII = (0.13, 0.12, 0.12)
 ARM_EMBED = 0.27                    # arm center distance from the shoulder;

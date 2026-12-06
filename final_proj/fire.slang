@@ -71,22 +71,23 @@ float fbm2D(float2 p) {
     float2x2 rot = float2x2(0.8, -0.6, 0.6, 0.8);
     for (int i = 0; i < 5; i++) {
         val += amp * noise2D(p);
-        p = mul(rot, p * 2.03) + float2(13.7, 7.1);
+        p = mul(rot, p * 2.07) + float2(13.7, 7.1);
         amp *= 0.5;
     }
     return val;
 }
 
+// Rich burnt-amber / deep-orange meme fire palette (less neon yellow, more smoky orange)
 float3 fire_ramp(float heat) {
     heat = saturate(heat);
-    float3 dark_red = float3(0.55, 0.03, 0.0);
-    float3 orange   = float3(1.0, 0.32, 0.02);
-    float3 yellow   = float3(1.0, 0.82, 0.15);
-    float3 hot_core = float3(1.0, 0.98, 0.72);
+    float3 ember_brown = float3(0.18, 0.03, 0.005);
+    float3 deep_orange = float3(0.78, 0.16, 0.01);
+    float3 bright_amber = float3(1.0, 0.44, 0.04);
+    float3 hot_gold = float3(1.0, 0.76, 0.22);
 
-    float3 col = lerp(dark_red, orange, smoothstep(0.08, 0.45, heat));
-    col = lerp(col, yellow, smoothstep(0.45, 0.78, heat));
-    col = lerp(col, hot_core, smoothstep(0.78, 1.0, heat));
+    float3 col = lerp(ember_brown, deep_orange, smoothstep(0.05, 0.38, heat));
+    col = lerp(col, bright_amber, smoothstep(0.38, 0.75, heat));
+    col = lerp(col, hot_gold, smoothstep(0.75, 1.0, heat));
     return col;
 }
 
@@ -96,14 +97,14 @@ void respawn_ember(uint id, float time, out float3 pos, out float3 vel, out floa
     float r3 = hash11(float(id) * 4.19 + 31.7);
 
     pos = float3(
-        lerp(-1.55, 1.55, r1),
-        lerp(-0.88, -0.15, r2 * 0.6),
-        lerp(-1.5, -0.25, r3)
+        lerp(-1.4, 1.4, r1),
+        lerp(-0.85, -0.1, r2 * 0.6),
+        lerp(-1.3, -0.35, r3)
     );
     vel = float3(
-        lerp(-0.22, 0.22, hash11(float(id) * 5.3 + r1)),
-        lerp(0.55, 1.35, r2),
-        lerp(-0.15, 0.15, r3)
+        lerp(-0.25, 0.25, hash11(float(id) * 5.3 + r1)),
+        lerp(0.55, 1.45, r2),
+        lerp(-0.12, 0.12, r3)
     );
     life = 0.0;
 }
@@ -133,9 +134,9 @@ void update_embers(
     if (life >= max_life) {
         respawn_ember(tid, time, pos, vel, life);
     } else {
-        float swirl = sin(time * 3.5 + pos.y * 5.0 + float(tid)) * 0.35;
-        vel.x = lerp(vel.x, swirl, saturate(dt * 2.0));
-        vel.y += 0.25 * dt;
+        float swirl = sin(time * 4.0 + pos.y * 6.0 + float(tid)) * 0.45;
+        vel.x = lerp(vel.x, swirl, saturate(dt * 2.2));
+        vel.y += 0.3 * dt;
         pos += vel * dt;
     }
 
@@ -182,102 +183,69 @@ void render_fire_scene(
     float3 ro = xform_pt(cam_to_world, float3(0.0, 0.0, 0.0));
     float3 rd = normalize(xform_vec(cam_to_world, float3(xp, yp, -1.0)));
 
-    float3 bg = lerp(float3(0.03, 0.02, 0.02), float3(0.10, 0.03, 0.015), saturate((1.0 - v) * 0.7));
-    float3 color = bg;
+    // Pure pitch-black backdrop like the original meme
+    float3 color = float3(0.0, 0.0, 0.0);
     float closest_t = 1e9;
 
-    // Ground plane at y = -0.9 with distance-attenuated fire light (hw2_7 / hw3_2 style)
-    if (rd.y < -EPS) {
-        float t_plane = (-0.9 - ro.y) / rd.y;
-        if (t_plane > EPSILON && t_plane < closest_t) {
-            closest_t = t_plane;
-            float3 hit_p = ro + rd * t_plane;
-            float3 light_pos = float3(0.0, 0.1, -0.75);
-            float3 to_light = light_pos - hit_p;
-            float dist_light = max(length(to_light), EPS);
-            float3 l_dir = to_light / dist_light;
-            float3 n = float3(0.0, 1.0, 0.0);
-
-            float3 Kd = float3(0.08, 0.07, 0.07);
-            float3 ambient = 0.2 * Kd;
-            float n_dot_l = max(0.0, dot(n, l_dir));
-            float3 light_intensity = float3(1.0, 0.42, 0.06) * flicker / (1.0 + 0.45 * dist_light * dist_light);
-            float3 diffuse = Kd * light_intensity * n_dot_l;
-            color = ambient + diffuse;
-        }
-    }
-
-    // Placeholder foreground volume using intersect_aabb_range
-    float3 pmin = placeholder_center - placeholder_half_extents;
-    float3 pmax = placeholder_center + placeholder_half_extents;
-    float t_hit_max = closest_t;
-    if (intersect_aabb_range(pmin, pmax, ro, rd, EPSILON, t_hit_max)) {
-        closest_t = t_hit_max;
-        float3 hit_p = ro + rd * closest_t;
-        float3 c = (hit_p - placeholder_center) / max(placeholder_half_extents, float3(EPS));
-        float3 abs_c = abs(c);
-        float3 n = float3(0.0, 0.0, 1.0);
-        if (abs_c.x > abs_c.y && abs_c.x > abs_c.z) n = float3(sign(c.x), 0.0, 0.0);
-        else if (abs_c.y > abs_c.z) n = float3(0.0, sign(c.y), 0.0);
-        else n = float3(0.0, 0.0, sign(c.z));
-
-        float3 fire_pos = float3(0.0, 0.15, -0.8);
-        float3 l_dir = normalize(fire_pos - hit_p);
-        float3 view_dir = normalize(ro - hit_p);
-        float rim = pow(saturate(1.0 - max(dot(n, view_dir), 0.0)), 2.5);
-        float back_glow = saturate(dot(-n, l_dir) * 0.5 + 0.5);
-        float3 base_col = float3(0.35, 0.35, 0.40);
-        color = 0.2 * base_col + base_col * (0.75 * flicker * back_glow) + float3(1.0, 0.45, 0.08) * rim * 0.65 * flicker;
-    }
-
-    // Procedural fire: starts low & flat across width, then rises and builds toward the center
+    // Turbulent, domain-warped inferno behind Elmo
     float fire_z = -0.85;
     if (abs(rd.z) > EPS) {
         float t_fire = (fire_z - ro.z) / rd.z;
         if (t_fire > EPSILON && t_fire < closest_t) {
             float3 fp = ro + rd * t_fire;
-            float base_y = -0.9;
+            float base_y = -0.95;
 
-            // Animate buildup from 0.0 (flat & low) -> 1.0 (risen & peaked in center)
+            // Animate buildup from flat/low bed -> towering central inferno
             float raw_t = saturate(time / 4.0);
-            float build_t = raw_t * raw_t * (3.0 - 2.0 * raw_t); // smoothstep ease-in-out
+            float build_t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
 
-            // Center peak profile: 1.0 at x = 0, tapering toward the sides
-            float center_weight = exp(-(fp.x * fp.x) / 0.55);
-            float side_taper = lerp(1.0, 0.25 + 0.75 * center_weight, build_t);
+            // Broader center-biased arch with secondary side tongues
+            float center_weight = exp(-(fp.x * fp.x) / 0.95);
+            float side_lobes = 0.22 * exp(-((abs(fp.x) - 0.85) * (abs(fp.x) - 0.85)) / 0.25);
+            float arch = saturate(center_weight + side_lobes);
 
-            // Flame height rises over time, with extra height surging in the middle
-            float base_height = lerp(0.55, 1.05, build_t);
-            float center_surge = lerp(0.0, 1.55, build_t) * center_weight;
+            float base_height = lerp(0.55, 1.15, build_t);
+            float center_surge = lerp(0.0, 1.35, build_t) * arch;
             float local_max_h = base_height + center_surge;
 
             float h_norm = (fp.y - base_y) / max(local_max_h, EPS);
 
-            if (h_norm >= -0.05 && h_norm <= 1.2) {
-                float2 fuv = float2(fp.x * 2.2, max(h_norm, 0.0) * 2.4);
-                float2 scroll_uv = float2(fuv.x, fuv.y - time * 1.55);
-                float n1 = fbm2D(scroll_uv * 2.2 + float2(0.0, time * 0.35));
-                float n2 = fbm2D(scroll_uv * 4.5 - float2(time * 0.55, time * 1.9));
+            if (h_norm >= -0.1 && h_norm <= 1.35) {
+                // Domain warping for organic, wispy flame tendrils
+                float2 p = float2(fp.x * 2.3, max(h_norm, 0.0) * 2.1);
+                float2 warp = float2(
+                    fbm2D(p * 1.8 - float2(0.0, time * 1.35)) - 0.5,
+                    fbm2D(p * 2.1 - float2(time * 0.4, time * 1.75)) - 0.5
+                );
+                float2 warped_p = p + warp * lerp(0.55, 0.95, saturate(h_norm));
 
-                float width_mask = 1.0 - smoothstep(1.3, 2.3, abs(fp.x));
-                float top_falloff = 1.0 - smoothstep(0.25, 0.98, h_norm - 0.32 * (n1 - 0.5));
-                float heat = top_falloff
-                           * (0.55 * n1 + 0.55 * n2)
-                           * side_taper
+                float n_main = fbm2D(warped_p * 2.4 - float2(0.0, time * 1.65));
+                float n_fine = fbm2D(warped_p * 5.2 + float2(time * 0.45, -time * 2.2));
+                // Dark smoke pockets carved into the flame body
+                float smoke_carve = fbm2D(p * 3.1 + warp * 0.7 - float2(0.2, time * 1.1));
+
+                float width_mask = 1.0 - smoothstep(1.25, 2.05, abs(fp.x));
+                float vertical_fade = 1.0 - smoothstep(0.12, 1.05, h_norm - 0.42 * (n_main - 0.45));
+                float base_glow = smoothstep(-0.08, 0.15, h_norm);
+
+                float turbulence = (0.68 * n_main + 0.42 * n_fine) * smoothstep(0.24, 0.68, smoke_carve);
+                float heat = vertical_fade
+                           * base_glow
+                           * turbulence
                            * width_mask
-                           * lerp(1.2, 1.65, build_t * center_weight)
+                           * lerp(0.95, 1.45, build_t * center_weight)
                            * flicker;
 
-                if (heat > 0.04) {
-                    float3 fcol = fire_ramp(heat);
-                    float alpha = saturate(heat * 1.35);
+                if (heat > 0.02) {
+                    float3 fcol = fire_ramp(heat * 1.15);
+                    float alpha = saturate(heat * 1.65);
                     color = alpha_blend(color, float4(fcol, alpha));
                 }
             }
         }
     }
 
-    // Embers & sparks
+    // Subtle tiny sparks (kept faint so they don't look like big polka dots)
     for (uint i = 0; i < ember_count; i++) {
         float life = ember_lifetimes[i];
         float max_life = max(ember_max_lifetimes[i], EPS);
@@ -295,10 +263,10 @@ void render_fire_scene(
 
         float3 closest_pt = ro + rd * t_proj;
         float dist_to_ray = length(ember_positions[i] - closest_pt);
-        float radius = ember_sizes[i] * (1.0 - 0.4 * age_t);
+        float radius = ember_sizes[i] * 0.45 * (1.0 - 0.4 * age_t);
         float glow = exp(-(dist_to_ray * dist_to_ray) / max(radius * radius * 0.25, EPS * EPS));
-        float3 ember_col = lerp(float3(1.0, 0.25, 0.02), float3(1.0, 0.88, 0.35), 1.0 - age_t);
-        color += ember_col * glow * fade * flicker;
+        float3 ember_col = lerp(float3(0.9, 0.22, 0.01), float3(1.0, 0.65, 0.12), 1.0 - age_t);
+        color += ember_col * glow * fade * 0.45 * flicker;
     }
 
     image[tid] = float4(saturate(color), 1.0);
