@@ -24,8 +24,8 @@ def _init_embers(count=256, seed=42):
     for i in range(count):
         positions[i] = [
             rng.uniform(-1.6, 1.6),
-            rng.uniform(-0.85, 0.2),
-            rng.uniform(-1.4, -0.2),
+            rng.uniform(-0.85, -0.15),
+            rng.uniform(-1.4, -0.25),
         ]
         velocities[i] = [
             rng.uniform(-0.15, 0.15),
@@ -89,6 +89,18 @@ def proj_fire(args):
         usage=spy.BufferUsage.shader_resource,
         data=size_np,
     )
+    spawn_pos_buf = gpu_device.create_buffer(
+        element_count=ember_count,
+        struct_size=12,
+        usage=spy.BufferUsage.shader_resource,
+        data=pos_np.copy(),
+    )
+    spawn_vel_buf = gpu_device.create_buffer(
+        element_count=ember_count,
+        struct_size=12,
+        usage=spy.BufferUsage.shader_resource,
+        data=vel_np.copy(),
+    )
 
     update_embers_shader = spy_device.load_compute_shader(
         gpu_device, SLANG_PATH, "update_embers"
@@ -97,7 +109,7 @@ def proj_fire(args):
         gpu_device, SLANG_PATH, "render_fire_scene"
     )
 
-    # Low-angle camera looking upward at the character and fire behind him
+    # Low-angle camera looking upward at the character and fire behind him (HW2 lookat)
     cam_pos = [0.0, -0.55, 1.45]
     cam_target = [0.0, 0.28, -0.10]
     fov_x = 58.0
@@ -162,7 +174,7 @@ def proj_fire(args):
         flicker = 1.0 + 0.12 * np.sin(t * 9.0) + 0.06 * np.cos(t * 17.3)
         step_dt = dt if not state["paused"] else 0.0
 
-        # 1. Update embers
+        # 1. Symplectic Euler ember update (HW4.1)
         update_embers_shader.kernel.dispatch(
             thread_count=[ember_count, 1, 1],
             command_encoder=command_encoder,
@@ -170,13 +182,15 @@ def proj_fire(args):
             velocities=vel_buf,
             lifetimes=life_buf,
             max_lifetimes=max_life_buf,
+            spawn_positions=spawn_pos_buf,
+            spawn_velocities=spawn_vel_buf,
             ember_count=ember_count,
             dt=step_dt,
             time=t,
         )
         command_encoder.global_barrier()
 
-        # 2. Render fire + ground + embers into fire_img
+        # 2. Ray-cast analytic wave fire + embers into fire_img (HW1 + HW3)
         render_fire_shader.kernel.dispatch(
             thread_count=[width, height, 1],
             command_encoder=command_encoder,
@@ -195,7 +209,7 @@ def proj_fire(args):
         )
         command_encoder.global_barrier()
 
-        # 3. Copy fire backdrop into character color target and render character with fire reflection
+        # 3. Copy fire backdrop into character color target and render character (HW2)
         _copy_full_texture(command_encoder, char_renderer.color_image, fire_img)
         command_encoder.global_barrier()
 

@@ -1,7 +1,7 @@
 static const float EPSILON = 1e-3;
 static const float EPS = 1e-4;
 
-// --- Reused / adapted from hw3_common.slang ---
+// --- Reused from hw3_common.slang ---
 float3 xform_pt(float4x4 xform, float3 pt) {
     return mul(xform, float4(pt, 1.0)).xyz;
 }
@@ -41,75 +41,30 @@ float3 alpha_blend(float3 behind, float4 foreground) {
     return foreground.rgb * foreground.a + behind * (1.0 - foreground.a);
 }
 
-// --- Procedural noise & flame color gradient for fire ---
-float hash11(float n) {
-    return frac(sin(n) * 43758.5453123);
-}
-
-float hash21(float2 p) {
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
-}
-
-float noise2D(float2 p) {
-    float2 i = floor(p);
-    float2 f = frac(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-
-    float a = hash21(i);
-    float b = hash21(i + float2(1.0, 0.0));
-    float c = hash21(i + float2(0.0, 1.0));
-    float d = hash21(i + float2(1.0, 1.0));
-
-    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
-}
-
-float fbm2D(float2 p) {
-    float val = 0.0;
-    float amp = 0.5;
-    float2x2 rot = float2x2(0.8, -0.6, 0.6, 0.8);
-    for (int i = 0; i < 5; i++) {
-        val += amp * noise2D(p);
-        p = mul(rot, p * 2.07) + float2(13.7, 7.1);
-        amp *= 0.5;
-    }
-    return val;
-}
-
-// Rich burnt-amber / deep-orange meme fire palette (less neon yellow, more smoky orange)
+// --- Multi-stop color ramp using lerp & smoothstep (HW1) ---
 float3 fire_ramp(float heat) {
     heat = saturate(heat);
-    float3 ember_brown = float3(0.18, 0.03, 0.005);
-    float3 deep_orange = float3(0.78, 0.16, 0.01);
-    float3 bright_amber = float3(1.0, 0.44, 0.04);
-    float3 hot_gold = float3(1.0, 0.76, 0.22);
+    float3 ember_brown  = float3(0.18, 0.03, 0.005);
+    float3 deep_orange  = float3(0.78, 0.16, 0.01);
+    float3 bright_amber = float3(1.00, 0.44, 0.04);
+    float3 hot_gold     = float3(1.00, 0.76, 0.22);
 
     float3 col = lerp(ember_brown, deep_orange, smoothstep(0.05, 0.38, heat));
     col = lerp(col, bright_amber, smoothstep(0.38, 0.75, heat));
-    col = lerp(col, hot_gold, smoothstep(0.75, 1.0, heat));
+    col = lerp(col, hot_gold, smoothstep(0.75, 1.00, heat));
     return col;
 }
 
-void respawn_ember(uint id, float time, out float3 pos, out float3 vel, out float life) {
-    float r1 = hash11(float(id) * 1.13 + floor(time * 7.0));
-    float r2 = hash11(float(id) * 2.71 + 19.3);
-    float r3 = hash11(float(id) * 4.19 + 31.7);
-
-    pos = float3(
-        lerp(-1.4, 1.4, r1),
-        lerp(-0.85, -0.1, r2 * 0.6),
-        lerp(-1.3, -0.35, r3)
-    );
-    vel = float3(
-        lerp(-0.25, 0.25, hash11(float(id) * 5.3 + r1)),
-        lerp(0.55, 1.45, r2),
-        lerp(-0.12, 0.12, r3)
-    );
-    life = 0.0;
+// --- Analytic wave superposition (replaces fBm / domain warping) ---
+float flame_wave_field(float2 p, float time) {
+    float w1 = sin(p.x * 4.2 + time * 3.1 + sin(p.y * 2.5 - time * 4.2) * 1.35);
+    float w2 = cos(p.x * 7.8 - time * 4.6 + p.y * 4.1);
+    float w3 = sin((p.x * 1.9 + p.y * 3.4) * 3.2 - time * 5.8);
+    float combined = 0.50 * w1 + 0.30 * w2 + 0.20 * w3;
+    return saturate(0.5 + 0.5 * combined);
 }
 
-// --- Per-particle update patterned after hw4_1.slang / hw4_2.slang ---
+// --- Symplectic Euler particle integration patterned after hw4_1.slang ---
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void update_embers(
@@ -118,6 +73,8 @@ void update_embers(
     RWStructuredBuffer<float3> velocities,
     RWStructuredBuffer<float> lifetimes,
     StructuredBuffer<float> max_lifetimes,
+    StructuredBuffer<float3> spawn_positions,
+    StructuredBuffer<float3> spawn_velocities,
     uniform uint ember_count,
     uniform float dt,
     uniform float time)
@@ -132,12 +89,16 @@ void update_embers(
     float max_life = max_lifetimes[tid];
 
     if (life >= max_life) {
-        respawn_ember(tid, time, pos, vel, life);
+        // Reset particle to its initial spawn state (deterministic, no hash RNG)
+        pos = spawn_positions[tid];
+        vel = spawn_velocities[tid];
+        life = 0.0;
     } else {
-        float swirl = sin(time * 4.0 + pos.y * 6.0 + float(tid)) * 0.45;
-        vel.x = lerp(vel.x, swirl, saturate(dt * 2.2));
-        vel.y += 0.3 * dt;
+        // Symplectic Euler update (HW4.1): update velocity first, then position
+        float3 buoyancy = float3(0.0, 0.35, 0.0);
+        vel += buoyancy * dt;
         pos += vel * dt;
+        pos.x += sin(time * 4.0 + float(tid)) * 0.18 * dt;
     }
 
     positions[tid] = pos;
@@ -168,7 +129,7 @@ void render_fire_scene(
         return;
     }
 
-    // Camera ray generation patterned after hw3_4.slang using cam_to_world + fov_x
+    // Primary camera ray generation patterned after hw3_4.slang
     float aspect = float(width) / float(height);
     float fov_x_rad = radians(fov_x);
     float plane_w = 2.0 * tan(fov_x_rad * 0.5);
@@ -183,11 +144,19 @@ void render_fire_scene(
     float3 ro = xform_pt(cam_to_world, float3(0.0, 0.0, 0.0));
     float3 rd = normalize(xform_vec(cam_to_world, float3(xp, yp, -1.0)));
 
-    // Pure pitch-black backdrop like the original meme
     float3 color = float3(0.0, 0.0, 0.0);
     float closest_t = 1e9;
 
-    // Turbulent, domain-warped inferno behind Elmo
+    // Optional placeholder AABB intersection from hw3_common.slang
+    float3 pmin = placeholder_center - placeholder_half_extents;
+    float3 pmax = placeholder_center + placeholder_half_extents;
+    float t_box = closest_t;
+    if (intersect_aabb_range(pmin, pmax, ro, rd, EPSILON, t_box)) {
+        closest_t = t_box;
+        color = float3(0.15, 0.15, 0.18) * flicker;
+    }
+
+    // Analytic ray-plane intersection at z = -0.85 (HW3)
     float fire_z = -0.85;
     if (abs(rd.z) > EPS) {
         float t_fire = (fire_z - ro.z) / rd.z;
@@ -195,11 +164,10 @@ void render_fire_scene(
             float3 fp = ro + rd * t_fire;
             float base_y = -0.95;
 
-            // Animate buildup from flat/low bed -> towering central inferno
-            float raw_t = saturate(time / 4.0);
-            float build_t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+            // Smoothstep buildup envelope over 4 seconds (HW1)
+            float build_t = smoothstep(0.0, 4.0, time);
 
-            // Broader center-biased arch with secondary side tongues
+            // Analytic flame silhouette envelope (center arch + side tongues)
             float center_weight = exp(-(fp.x * fp.x) / 0.95);
             float side_lobes = 0.22 * exp(-((abs(fp.x) - 0.85) * (abs(fp.x) - 0.85)) / 0.25);
             float arch = saturate(center_weight + side_lobes);
@@ -211,27 +179,17 @@ void render_fire_scene(
             float h_norm = (fp.y - base_y) / max(local_max_h, EPS);
 
             if (h_norm >= -0.1 && h_norm <= 1.35) {
-                // Domain warping for organic, wispy flame tendrils
-                float2 p = float2(fp.x * 2.3, max(h_norm, 0.0) * 2.1);
-                float2 warp = float2(
-                    fbm2D(p * 1.8 - float2(0.0, time * 1.35)) - 0.5,
-                    fbm2D(p * 2.1 - float2(time * 0.4, time * 1.75)) - 0.5
-                );
-                float2 warped_p = p + warp * lerp(0.55, 0.95, saturate(h_norm));
-
-                float n_main = fbm2D(warped_p * 2.4 - float2(0.0, time * 1.65));
-                float n_fine = fbm2D(warped_p * 5.2 + float2(time * 0.45, -time * 2.2));
-                // Dark smoke pockets carved into the flame body
-                float smoke_carve = fbm2D(p * 3.1 + warp * 0.7 - float2(0.2, time * 1.1));
+                float2 p = float2(fp.x * 1.4, max(h_norm, 0.0) * 1.6);
+                float wave_main = flame_wave_field(p, time);
+                float wave_detail = flame_wave_field(p * 2.1 + float2(1.3, -0.7), time * 1.35);
 
                 float width_mask = 1.0 - smoothstep(1.25, 2.05, abs(fp.x));
-                float vertical_fade = 1.0 - smoothstep(0.12, 1.05, h_norm - 0.42 * (n_main - 0.45));
+                float vertical_fade = 1.0 - smoothstep(0.12, 1.05, h_norm - 0.35 * (wave_main - 0.45));
                 float base_glow = smoothstep(-0.08, 0.15, h_norm);
 
-                float turbulence = (0.68 * n_main + 0.42 * n_fine) * smoothstep(0.24, 0.68, smoke_carve);
                 float heat = vertical_fade
                            * base_glow
-                           * turbulence
+                           * (0.65 * wave_main + 0.35 * wave_detail)
                            * width_mask
                            * lerp(0.95, 1.45, build_t * center_weight)
                            * flicker;
@@ -245,7 +203,7 @@ void render_fire_scene(
         }
     }
 
-    // Subtle tiny sparks (kept faint so they don't look like big polka dots)
+    // Ray-to-point distance projection for ember glow (HW3 vector projection)
     for (uint i = 0; i < ember_count; i++) {
         float life = ember_lifetimes[i];
         float max_life = max(ember_max_lifetimes[i], EPS);
