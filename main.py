@@ -137,7 +137,7 @@ if __name__ == "__main__":
         p.add_argument('-fps', type=int, default=30)
         p.set_defaults(func=func)
 
-    # Calista — Fire Background Placeholder Scene
+    # Final Project
     p = subparsers.add_parser("proj_fire")
     p.add_argument("-time", type=float, default=0.0)
     p.add_argument("-duration", type=float, default=6.0)

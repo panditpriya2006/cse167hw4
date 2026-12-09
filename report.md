@@ -31,3 +31,28 @@
 ![Figure 3: Head tilt at t = 3 seconds](report_images/figure3_t3.png)
 
 *Figure 3. Head tilt at t = 1 s and t = 3 s, showing the head and facial features rotating while the body stays still.*
+
+---
+
+## Procedural Fire, Particle Embers, and Scene Integration Implementation
+
+**Procedural fire shader.** Building directly on top of the cel-shaded character pipeline, I implemented the background environment, procedural flames, ember particles, and scene compositing in a standalone `final_proj/` package driven by a `proj_fire` subcommand in `main.py`. In `fire.slang`, a `[numthreads(8, 8, 1)]` compute kernel generates primary camera rays per pixel from the shared `cam_to_world` matrix (composed via `hw2_scene.compose_transformations`) and horizontal field of view (`fov_x`). Rays intersect a vertical fire plane behind the character ($z = -0.85$). To produce irregular, turbulent flames without pre-rendered sprites or video, the shader evaluates 5-octave fractional Brownian motion (`fbm2D`) with domain warping and upward UV scrolling over time (`time`), while carving out dark smoke pockets. A smoothstep buildup envelope (`build_t`) transitions the fire from a low bed of flames into a towering central blaze over 4 seconds, while a multi-stop color ramp (`fire_ramp`) maps heat values across ember brown, deep orange, bright amber, and hot gold and composites over the pitch-black backdrop using `alpha_blend`[cite: 11].
+
+**Ember particle system.** Extending the per-particle GPU compute pattern from HW4, `update_embers` runs in a `[numthreads(64, 1, 1)]` compute kernel to update structured buffers of 256 particle positions, velocities, and lifetimes each frame. Particles spawn near the base of the fire with randomized upward velocities and horizontal sway, accelerate upward with sinusoidal drift over `dt`, and respawn automatically once their lifetime expires. During `render_fire_scene`, each active ember projects onto the camera ray and adds an exponential radial glow attenuated by age-based fade-in/fade-out and the fire's flicker factor[cite: 11].
+
+**Dynamic fire lighting, camera framing, and compositing.** To match the low-angle bust framing of the reference meme and make the character appear lit by the flames rather than pasted over a background, both passes share the same `time`, upward-angled `cam_to_world` matrix (`cam_pos = [0, -0.55, 1.45]` looking up toward `cam_target = [0, 0.28, -0.10]`), and time-varying `flicker` intensity. Each frame, the compute shader writes the fire and ember background into an offscreen `rgba32_float` texture (`fire_img`), which is copied into `char_renderer.color_image` before executing `CharacterRenderer.render()` with `clear_color=False` (`LoadOp.load` on color and `LoadOp.clear` on depth). Simultaneously, the host updates `HeadTiltAnimation` and passes `fire_pos`, `fire_color`, and `fire_intensity` into `character_toon.slang`, adding cel-quantized back-bounce lighting, a warm Fresnel rim highlight along silhouette edges, and specular glints on glossy facial features as the fire grows[cite: 11].
+
+**Testing.** I verified the fire environment and character integration across standalone and combined runs before exporting the final animated clips via `hw4.record.record_hw4`:
+
+- **Shader and buffer integrity:** Confirmed all compute kernels (`update_embers`, `render_fire_scene`) and render pipelines compiled cleanly without NaN/Inf pixel outputs or texture subresource layer errors during `copy_texture`.
+- **Standalone environment isolation:** Tested the procedural fire, domain-warped turbulence, ember spawning/fading, and flicker curve independently against an AABB placeholder volume before merging with the character pass.
+- **Camera and depth alignment:** Verified that `cam_to_world` and projection parameters aligned between the ray-cast fire plane and the rasterized character across eye-level, down-angled, and low-angle close-up framing adjustments so the character occluded the flames cleanly.
+- **Lighting and temporal consistency:** Inspected animated clips across the buildup timeline ($t = 0\text{ s}$ to $t = 6\text{ s}$) to confirm that the fire surge, ember drift, head-tilt animation, and warm rim/bounce illumination on the character stayed synchronized[cite: 11].
+
+### Animated Scene Clips
+
+![Figure 4: Early ember buildup animation](report_images/figure4_fire_early.gif)
+*Figure 4. Early animated clip ($t = 0.0\text{–}0.5\text{ s}$) showing rising ember particles drifting upward in the dark backdrop alongside the initial low flame bed and warm rim lighting on the cel-shaded character.*
+
+![Figure 5: Rising central inferno and dynamic firelight reflection](report_images/figure5_fire_peak.gif)
+*Figure 5. Full animated clip ($t = 0.0\text{–}4.0\text{ s}$) showing the domain-warped procedural flames rising and surging toward the center, swirling embers, and intensified orange-gold bounce and rim highlights across the character.*

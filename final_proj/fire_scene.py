@@ -2,6 +2,7 @@ from pathlib import Path
 import numpy as np
 import slangpy as spy
 import device as spy_device
+from hw4 import record
 import window
 from hw2 import hw2_scene
 
@@ -10,57 +11,6 @@ from final_proj_character.character_model import make_character_scene
 from final_proj_character.character_render import CharacterRenderer
 
 SLANG_PATH = str(Path(__file__).resolve().parent / "fire.slang")
-
-
-def _to_uint8_rgb(frame_rgba):
-    arr = np.asarray(frame_rgba)
-    rgb = np.clip(arr[..., :3], 0.0, 1.0) if arr.dtype.kind == "f" else arr[..., :3]
-    if arr.dtype.kind == "f":
-        rgb = (rgb * 255.0).astype(np.uint8)
-    else:
-        rgb = rgb.astype(np.uint8)
-    return np.ascontiguousarray(rgb)
-
-
-def _save_video(frames, output_path, fps):
-    out_path = Path(output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    rgb_frames = [_to_uint8_rgb(f) for f in frames]
-
-    try:
-        import imageio.v3 as iio
-        iio.imwrite(out_path, np.stack(rgb_frames, axis=0), fps=fps)
-        return
-    except Exception:
-        pass
-
-    try:
-        import imageio
-        writer = imageio.get_writer(str(out_path), fps=fps)
-        for frame in rgb_frames:
-            writer.append_data(frame)
-        writer.close()
-        return
-    except Exception:
-        pass
-
-    try:
-        import cv2
-        h, w, _ = rgb_frames[0].shape
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(str(out_path), fourcc, float(fps), (w, h))
-        for frame in rgb_frames:
-            writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
-        writer.release()
-        return
-    except Exception:
-        pass
-
-    frames_dir = out_path.parent / f"{out_path.stem}_frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    for idx, frame in enumerate(rgb_frames):
-        spy.imageio.imwrite(str(frames_dir / f"frame_{idx:04d}.png"), frame)
-    print(f"No video encoder package found; saved PNG frames to {frames_dir}")
 
 
 def _init_embers(count=256, seed=42):
@@ -92,7 +42,6 @@ def proj_fire(args):
     height = args.height
     duration = max(args.duration, 1e-3)
     fps = max(args.fps, 1)
-    total_frames = max(1, int(round(duration * fps)))
     dt = 1.0 / fps
 
     gpu_device = spy.create_device()
@@ -192,15 +141,19 @@ def proj_fire(args):
     )
     head_anim = HeadTiltAnimation(char_scene.meshes, char_root_matrix)
 
-    # Hide placeholder AABB once real character is rendered (or keep tiny/offscreen)
+    # Hide placeholder AABB once real character is rendered
     placeholder_center = spy.float3(0.0, -10.0, 0.0)
     placeholder_half_extents = spy.float3(0.01, 0.01, 0.01)
 
     state = {
         "t": float(args.time),
         "paused": False,
-        "frames": [],
     }
+
+    def _copy_full_texture(command_encoder, dst, src):
+        extent = spy.uint3(src.width, src.height, 1)
+        zero = spy.uint3(0, 0, 0)
+        command_encoder.copy_texture(dst, 0, 0, zero, src, 0, 0, zero, extent)
 
     def step_and_render(command_encoder):
         t = state["t"]
@@ -243,10 +196,6 @@ def proj_fire(args):
         command_encoder.global_barrier()
 
         # 3. Copy fire backdrop into character color target and render character with fire reflection
-        def _copy_full_texture(command_encoder, dst, src):
-            extent = spy.uint3(src.width, src.height, 1)
-            zero = spy.uint3(0, 0, 0)
-            command_encoder.copy_texture(dst, 0, 0, zero, src, 0, 0, zero, extent)
         _copy_full_texture(command_encoder, char_renderer.color_image, fire_img)
         command_encoder.global_barrier()
 
@@ -259,31 +208,38 @@ def proj_fire(args):
         if not state["paused"]:
             state["t"] += dt
 
+    class _FireAppAdapter:
+        def __init__(self, device, color_image, step_fn):
+            self.device = device
+            self.color_image = color_image
+            self._step_fn = step_fn
+
+        def draw(self, command_encoder):
+            self._step_fn(command_encoder)
+
+        def run(self):
+            viewer = window.App(self.device, self.color_image)
+
+            def on_keyboard_event(event):
+                if event.key == spy.KeyCode.space and event.is_key_press():
+                    state["paused"] = not state["paused"]
+
+            viewer.window.on_keyboard_event = on_keyboard_event
+
+            def render(command_encoder, vars, target_img):
+                self._step_fn(command_encoder)
+
+            viewer.run({}, render)
+
+    app = _FireAppAdapter(gpu_device, char_renderer.color_image, step_and_render)
     if args.output:
-        for _ in range(total_frames):
-            cmd = gpu_device.create_command_encoder()
-            step_and_render(cmd)
-            gpu_device.submit_command_buffer(cmd.finish())
-            gpu_device.wait_for_idle()
-            state["frames"].append(char_renderer.color_image.to_numpy())
-
-        if args.output.endswith(".mp4"):
-            _save_video(state["frames"], args.output, fps)
-        elif args.output.endswith(".npy"):
-            np.save(args.output, np.stack(state["frames"], axis=0))
-        else:
-            spy.imageio.imwrite(args.output, _to_uint8_rgb(state["frames"][-1]))
-        return
-
-    viewer = window.App(gpu_device, char_renderer.color_image)
-
-    def on_keyboard_event(event):
-        if event.key == spy.KeyCode.space and event.is_key_press():
-            state["paused"] = not state["paused"]
-
-    viewer.window.on_keyboard_event = on_keyboard_event
-
-    def render(command_encoder, vars, target_img):
-        step_and_render(command_encoder)
-
-    viewer.run({}, render)
+        record.record_hw4(
+            app,
+            step_and_render,
+            args.output,
+            duration=duration,
+            fps=fps,
+            dt=dt,
+        )
+    else:
+        app.run()
