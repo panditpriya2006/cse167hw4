@@ -4,10 +4,9 @@ StructuredBuffer<float3> vertices;
 StructuredBuffer<float3> vertex_normals;
 uniform float4x4 MVP;
 uniform float4x4 model_matrix;
-uniform float3x3 normal_matrix;    // inverse transpose of model_matrix's 3x3
-uniform float4x4 view_projection;  // clip_projection @ view (outline pass)
-
-uniform float3 light_dir;          // unit vector toward main key light
+uniform float3x3 normal_matrix;
+uniform float4x4 view_projection;
+uniform float3 light_dir;
 uniform float3 light_color;
 uniform float3 camera_position;
 
@@ -16,18 +15,13 @@ uniform float3 fire_pos;           // world position of fire core (e.g. (0.0, 0.
 uniform float3 fire_color;         // warm orange-gold firelight RGB
 uniform float fire_intensity;      // animated buildup * flicker strength
 
-// Per-part material (Kd is linear RGB; Python converts it from sRGB)
 uniform float3 Kd;
 uniform float3 Ks;
 uniform float exponent;
-
-// Cel-shading controls
-uniform float3 band_levels;        // light intensity: (shadow, mid, lit)
-uniform float2 band_thresholds;    // n.l cut-offs: shadow|mid, mid|lit
-uniform float highlight_threshold; // cut-off on the Blinn-Phong term
-
-// Outline controls
-uniform float outline_scale;       // world offset per unit clip.w (= px * 2s / height)
+uniform float3 band_levels;
+uniform float2 band_thresholds;
+uniform float highlight_threshold;
+uniform float outline_scale;
 uniform float3 outline_color;
 
 struct VertexOutput {
@@ -56,7 +50,6 @@ float4 fragment_main(VertexOutput input) : SV_Target {
     float3 n = normalize(input.world_normal);
     float3 l = normalize(light_dir);
     float3 v = normalize(camera_position - input.world_position);
-
     if (dot(n, v) < 0.0) {
         n = -n;
     }
@@ -68,7 +61,6 @@ float4 fragment_main(VertexOutput input) : SV_Target {
     intensity = lerp(intensity, band_levels.z,
                      aa_step(band_thresholds.y, n_dot_l));
     float3 color = Kd * light_color * intensity;
-
     float3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), exponent);
     float highlight = aa_step(highlight_threshold, spec) * aa_step(0.0, n_dot_l);
