@@ -52,7 +52,9 @@
 ### Animated Scene Clips
 
 ![Figure 4: Early ember buildup animation](report_images/figure4_fire_early.png)
+
 *Figure 4. Early animated clip ($t = 0.0\text{–}0.5\text{ s}$) showing rising ember particles drifting upward in the dark backdrop alongside the initial low flame bed and warm rim lighting on the cel-shaded character.*
 
 ![Figure 5: Rising central inferno and dynamic firelight reflection](report_images/figure5_fire_peak.png)
+
 *Figure 5. Full animated clip ($t = 0.0\text{–}4.0\text{ s}$) showing the domain-warped procedural flames rising and surging toward the center, swirling embers, and intensified orange-gold bounce and rim highlights across the character.*
